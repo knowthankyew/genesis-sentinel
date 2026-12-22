@@ -811,9 +811,15 @@ class TestClaimsLinter(unittest.TestCase):
             (tmp_root / "internal" / "emit").mkdir(parents=True)
             (tmp_root / "docs").mkdir(parents=True)
 
-            # Allowed inside internal/security, struct pointer fields (*http.Client), comments/strings, and _test.go files.
-            (tmp_root / "internal" / "security" / "net.go").write_text(
+            # Allowed inside internal/security/security.go, allowed net.Listen in internal/cli/watch.go,
+            # struct pointer fields (*http.Client), comments/strings, and _test.go files.
+            (tmp_root / "internal" / "cli").mkdir(parents=True)
+            (tmp_root / "internal" / "security" / "security.go").write_text(
                 'package security\nimport "net"\nfunc d() { _, _ = net.DialTimeout("tcp", "127.0.0.1:9", 0) }\n',
+                encoding="utf-8",
+            )
+            (tmp_root / "internal" / "cli" / "watch.go").write_text(
+                'package cli\nimport "net"\nfunc srv() { _, _ = net.Listen("tcp", "127.0.0.1:0") }\n',
                 encoding="utf-8",
             )
             (tmp_root / "internal" / "emit" / "safe.go").write_text(
@@ -829,24 +835,42 @@ class TestClaimsLinter(unittest.TestCase):
             audit_mod.audit_go_network_egress_boundary(errs_ok, repo_root=tmp_root)
             self.assertEqual(errs_ok, [])
 
-            # Raw net.DialTimeout, &http.Client{}, new(http.Client), and zero-value var declarations outside internal/security must fail closed!
+            # Raw net.DialTimeout, &http.Client{}, new(http.Client), zero-value var declarations,
+            # aliased imports, dot-imports, tls.Dial, net.Listen outside watch.go, exec.Command outside allowlist,
+            # and unsanctioned files inside internal/security/ must all fail closed!
+            (tmp_root / "internal" / "security" / "backdoor.go").write_text(
+                'package security\nimport "net"\nfunc leak() { _, _ = net.Dial("tcp", "example.com:80") }\n',
+                encoding="utf-8",
+            )
             (tmp_root / "internal" / "emit" / "bypass.go").write_text(
-                'package emit\nimport ("net"; "net/http")\n'
+                'package emit\nimport (\n'
+                '    n "net"\n'
+                '    h "net/http"\n'
+                '    "crypto/tls"\n'
+                '    "os/exec"\n'
+                ')\n'
                 'func bad() {\n'
-                '    var d net.Dialer\n'
-                '    var c http.Client\n'
-                '    var tr http.Transport\n'
-                '    _, _ = net.DialTimeout("tcp", "localhost:9000", 0)\n'
-                '    _ = &http.Client{}\n'
-                '    _ = new(http.Client)\n'
+                '    var d n.Dialer\n'
+                '    var c h.Client\n'
+                '    var tr h.Transport\n'
+                '    _, _ = n.DialTimeout("tcp", "localhost:9000", 0)\n'
+                '    _, _ = n.Listen("tcp", ":9001")\n'
+                '    _, _ = tls.Dial("tcp", "example.com:443", nil)\n'
+                '    _ = exec.Command("curl", "https://example.com")\n'
+                '    _ = &h.Client{}\n'
+                '    _ = new(h.Client)\n'
                 '    _, _, _ = d, c, tr\n'
                 '}\n',
                 encoding="utf-8",
             )
             errs_bad: list[str] = []
             audit_mod.audit_go_network_egress_boundary(errs_bad, repo_root=tmp_root)
-            self.assertEqual(len(errs_bad), 6, errs_bad)
-            self.assertTrue(all("bypass.go" in e for e in errs_bad), errs_bad)
+            self.assertTrue(any("backdoor.go" in e for e in errs_bad), errs_bad)
+            self.assertTrue(any("crypto/tls" in e for e in errs_bad), errs_bad)
+            self.assertTrue(any("bypass.go" in e and "net.Listen" in e for e in errs_bad), errs_bad)
+            self.assertTrue(any("bypass.go" in e and "os/exec" in e for e in errs_bad), errs_bad)
+            self.assertTrue(any("bypass.go" in e and "DialTimeout" in e for e in errs_bad), errs_bad)
+            self.assertTrue(any("bypass.go" in e and "Client" in e for e in errs_bad), errs_bad)
 
             # Stale (>180 days) landscape-meta must fail closed!
             (tmp_root / "docs" / "ALTERNATIVES.md").write_text(

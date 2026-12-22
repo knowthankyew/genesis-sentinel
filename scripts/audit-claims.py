@@ -45,6 +45,40 @@ RAW_GO_NETWORK_RE = re.compile(
 )
 
 CANONICAL_MIT_SHA256 = "49f4b2686067fc56489ee83e4280c72a38b5c09d275bf352f5247d90572c8b9b"
+SURPRISAL_PARITY_FIXTURE_REL = Path("internal/surprisal/testdata/surprisal_parity_golden.json")
+SURPRISAL_PARITY_FIXTURE_SHA256 = "8f2a933ebdb20d654529f79b0790a81ba7376198c84ce97368788d36cfa25930"
+ALLOWED_SECURITY_FILES = {"internal/security/security.go"}
+ALLOWED_LISTEN_FILES = {"internal/security/security.go", "internal/cli/watch.go"}
+ALLOWED_EXEC_FILES = {"internal/cli/cli.go", "cmd/sentinel-bench/main.go"}
+FORBIDDEN_GO_NETWORK_PKGS = frozenset({
+    "crypto/tls",
+    "net/rpc",
+    "net/rpc/jsonrpc",
+    "net/http/httputil",
+    "net/smtp",
+    "net/textproto",
+})
+ALLOWED_PKG_IMPORTS = {
+    "net": frozenset({
+        "github.com/knowthankyew/genesis-sentinel/internal/cli",
+        "github.com/knowthankyew/genesis-sentinel/internal/emit",
+        "github.com/knowthankyew/genesis-sentinel/internal/ingest",
+        "github.com/knowthankyew/genesis-sentinel/internal/security",
+    }),
+    "net/http": frozenset({
+        "github.com/knowthankyew/genesis-sentinel/internal/cli",
+        "github.com/knowthankyew/genesis-sentinel/internal/ingest",
+        "github.com/knowthankyew/genesis-sentinel/internal/pipeline",
+        "github.com/knowthankyew/genesis-sentinel/internal/security",
+        "github.com/knowthankyew/genesis-sentinel/internal/surprisal",
+        "github.com/knowthankyew/genesis-sentinel/internal/train",
+        "github.com/knowthankyew/genesis-sentinel/internal/triage",
+    }),
+    "os/exec": frozenset({
+        "github.com/knowthankyew/genesis-sentinel/cmd/sentinel-bench",
+        "github.com/knowthankyew/genesis-sentinel/internal/cli",
+    }),
+}
 SPDX_PREFIX = "SPDX" + "-License-Identifier:"
 SPDX_RE = re.compile(re.escape(SPDX_PREFIX) + r"\s*([^\r\n]+)")
 
@@ -469,10 +503,162 @@ def strip_go_comments_and_strings(src: str) -> str:
     return "".join(out)
 
 
+def strip_go_comments_only(src: str) -> str:
+    """Strip Go comments while preserving string/raw-string literals so imports can be parsed."""
+    out: list[str] = []
+    i = 0
+    n = len(src)
+    state = "code"
+    while i < n:
+        ch = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if state == "code":
+            if ch == "/" and nxt == "/":
+                state = "line_comment"
+                out.append("  ")
+                i += 2
+                continue
+            if ch == "/" and nxt == "*":
+                state = "block_comment"
+                out.append("  ")
+                i += 2
+                continue
+            if ch == '"':
+                state = "dquote"
+            elif ch == "`":
+                state = "rawstr"
+            elif ch == "'":
+                state = "rune"
+            out.append(ch)
+            i += 1
+        elif state == "line_comment":
+            if ch == "\n":
+                state = "code"
+                out.append("\n")
+            else:
+                out.append(" ")
+            i += 1
+        elif state == "block_comment":
+            if ch == "*" and nxt == "/":
+                state = "code"
+                out.append("  ")
+                i += 2
+            elif ch == "\n":
+                out.append("\n")
+                i += 1
+            else:
+                out.append(" ")
+                i += 1
+        elif state == "dquote":
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+            else:
+                if ch == '"':
+                    state = "code"
+                i += 1
+        elif state == "rawstr":
+            out.append(ch)
+            if ch == "`":
+                state = "code"
+            i += 1
+        elif state == "rune":
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+            else:
+                if ch == "'":
+                    state = "code"
+                i += 1
+    return "".join(out)
+
+
+def _extract_go_imports(src_no_comments: str) -> list[tuple[str, str]]:
+    """Return [(local_alias_or_default, import_path), ...] from stripped Go source."""
+    imports: list[tuple[str, str]] = []
+    spec_re = re.compile(r'^(?:([A-Za-z_][A-Za-z0-9_]*|\.|_)\s+)?["`]([^"`\s]+)["`]')
+    block_re = re.compile(r'\bimport\s*\((.*?)\)', re.DOTALL)
+    for m in block_re.finditer(src_no_comments):
+        for raw_line in m.group(1).splitlines():
+            for part in raw_line.split(";"):
+                s = part.strip()
+                if not s:
+                    continue
+                sm = spec_re.match(s)
+                if sm:
+                    alias = sm.group(1) or sm.group(2).rsplit("/", 1)[-1]
+                    imports.append((alias, sm.group(2)))
+    cleaned_no_blocks = block_re.sub("", src_no_comments)
+    single_re = re.compile(r'\bimport\s+(?:([A-Za-z_][A-Za-z0-9_]*|\.|_)\s+)?["`]([^"`\s]+)["`]')
+    for m in single_re.finditer(cleaned_no_blocks):
+        alias = m.group(1) or m.group(2).rsplit("/", 1)[-1]
+        imports.append((alias, m.group(2)))
+    return imports
+
+
+def _build_alias_network_patterns(imports: list[tuple[str, str]], rel: str) -> list[tuple[re.Pattern[str], str]]:
+    """Build alias-aware regex patterns for forbidden Go network/exec primitives in a file."""
+    patterns: list[tuple[re.Pattern[str], str]] = []
+    net_aliases = {"net"}
+    http_aliases = {"http"}
+    exec_aliases = {"exec"}
+    syscall_aliases = {"syscall"}
+
+    for alias, pkg in imports:
+        if alias == "_":
+            continue
+        if pkg == "net":
+            net_aliases.add(alias)
+        elif pkg == "net/http":
+            http_aliases.add(alias)
+        elif pkg == "os/exec":
+            exec_aliases.add(alias)
+        elif pkg == "syscall":
+            syscall_aliases.add(alias)
+
+    def _prefix(alias: str) -> str:
+        return r"\b" if alias == "." else rf"(?<!\*)\b{re.escape(alias)}\."
+
+    if rel not in ALLOWED_SECURITY_FILES:
+        for na in sorted(net_aliases):
+            pfx = _prefix(na)
+            patterns.append((
+                re.compile(
+                    rf"{pfx}(?:Dial(?:Timeout|TCP|UDP|IP|Unix)?|Dialer|ListenConfig|LookupHost|LookupIP|Resolver)\b"
+                ),
+                "raw net primitive",
+            ))
+            if rel not in ALLOWED_LISTEN_FILES:
+                patterns.append((
+                    re.compile(rf"{pfx}Listen(?:Packet|TCP|UDP|IP|Unix)?\b"),
+                    "raw net.Listen primitive outside CLI UI server",
+                ))
+        for ha in sorted(http_aliases):
+            pfx = _prefix(ha)
+            patterns.append((
+                re.compile(rf"{pfx}(?:Client|Transport|DefaultClient|DefaultTransport|(?:Get|Head|Post|PostForm)\s*\()"),
+                "raw http client/transport primitive",
+            ))
+
+    for sa in sorted(syscall_aliases):
+        pfx = _prefix(sa)
+        patterns.append((re.compile(rf"{pfx}(?:Connect|Socket|Bind)\b"), "raw syscall socket primitive"))
+
+    if rel not in ALLOWED_EXEC_FILES:
+        for ea in sorted(exec_aliases):
+            pfx = _prefix(ea)
+            patterns.append((re.compile(rf"{pfx}Command(?:Context)?\b"), "os/exec command outside allowlist"))
+
+    return patterns
+
+
 def audit_go_network_egress_boundary(errors: list[str], repo_root: Path = REPO_ROOT) -> None:
     """
-    Enforce that zero non-test Go files outside internal/security construct raw outbound
-    TCP/UDP dialers or HTTP clients/transports (preventing accidental dial-time loopback bypasses).
+    Enforce Go network & subprocess egress boundaries using both per-file alias-aware
+    static analysis (blocking import aliasing, dot-imports, tls/rpc/httputil, and unsanctioned
+    files inside internal/security/) and `go list` compiler-resolved import allowlists.
     """
     for top in ("cmd", "internal"):
         base = repo_root / top
@@ -482,15 +668,88 @@ def audit_go_network_egress_boundary(errors: list[str], repo_root: Path = REPO_R
             if go_file.name.endswith("_test.go"):
                 continue
             rel = go_file.relative_to(repo_root).as_posix()
-            if rel.startswith("internal/security/"):
-                continue
-            cleaned = strip_go_comments_and_strings(go_file.read_text(encoding="utf-8"))
-            for line_no, line in enumerate(cleaned.splitlines(), 1):
-                for m in RAW_GO_NETWORK_RE.finditer(line):
+            raw_src = go_file.read_text(encoding="utf-8")
+            no_comments = strip_go_comments_only(raw_src)
+            imports = _extract_go_imports(no_comments)
+
+            for alias, pkg in imports:
+                if pkg in FORBIDDEN_GO_NETWORK_PKGS:
                     errors.append(
-                        f"Go network boundary violation in {rel}:{line_no}: raw outbound primitive "
-                        f"'{m.group(0).strip()}' forbidden outside internal/security"
+                        f"Go network boundary violation in {rel}: forbidden network package import '{pkg}'"
                     )
+                if rel.startswith("internal/security/") and rel not in ALLOWED_SECURITY_FILES and pkg in ("net", "net/http"):
+                    errors.append(
+                        f"Go network boundary violation in {rel}: unsanctioned file in internal/security/ imports '{pkg}'"
+                    )
+
+            cleaned = strip_go_comments_and_strings(raw_src)
+            file_patterns = _build_alias_network_patterns(imports, rel)
+            for line_no, line in enumerate(cleaned.splitlines(), 1):
+                for pat, reason in file_patterns:
+                    for m in pat.finditer(line):
+                        errors.append(
+                            f"Go network boundary violation in {rel}:{line_no}: {reason} "
+                            f"'{m.group(0).strip()}' forbidden"
+                        )
+
+    if (repo_root / "go.mod").is_file():
+        try:
+            proc = subprocess.run(
+                ["go", "list", "-json", "./cmd/...", "./internal/..."],
+                cwd=str(repo_root),
+                capture_output=True,
+                text=True,
+            )
+        except FileNotFoundError as exc:
+            errors.append(f"Go network boundary audit failed: go executable not found ({exc})")
+            return
+        if proc.returncode != 0:
+            errors.append(f"Go network boundary audit `go list` failed (exit {proc.returncode}): {proc.stderr.strip()}")
+            return
+        decoder = json.JSONDecoder()
+        raw = proc.stdout
+        idx = 0
+        n_out = len(raw)
+        while idx < n_out:
+            while idx < n_out and raw[idx].isspace():
+                idx += 1
+            if idx >= n_out:
+                break
+            try:
+                pkg_obj, idx = decoder.raw_decode(raw, idx)
+            except json.JSONDecodeError as exc:
+                errors.append(f"Go network boundary audit failed to parse `go list -json`: {exc}")
+                break
+            pkg_path = pkg_obj.get("ImportPath", "")
+            pkg_imports = pkg_obj.get("Imports") or []
+            for imp in pkg_imports:
+                if imp in FORBIDDEN_GO_NETWORK_PKGS:
+                    errors.append(f"Go package {pkg_path} imports forbidden network package '{imp}'")
+                allowed_pkgs = ALLOWED_PKG_IMPORTS.get(imp)
+                if allowed_pkgs is not None and pkg_path not in allowed_pkgs:
+                    errors.append(
+                        f"Go package {pkg_path} is not in allowlist for '{imp}' (allowed: {sorted(allowed_pkgs)})"
+                    )
+
+
+def audit_surprisal_parity_fixture(errors: list[str], repo_root: Path = REPO_ROOT) -> None:
+    """Verify the Go/Python surprisal parity golden fixture integrity and sibling byte-identity."""
+    fixture_path = repo_root / SURPRISAL_PARITY_FIXTURE_REL
+    if not fixture_path.is_file():
+        errors.append(f"Surprisal parity fixture missing: {SURPRISAL_PARITY_FIXTURE_REL}")
+        return
+    data = fixture_path.read_bytes()
+    actual_sha = hashlib.sha256(data).hexdigest()
+    if actual_sha != SURPRISAL_PARITY_FIXTURE_SHA256:
+        errors.append(
+            f"Surprisal parity fixture SHA-256 mismatch: expected {SURPRISAL_PARITY_FIXTURE_SHA256}, got {actual_sha}"
+        )
+    sibling_ml = repo_root.parent / "ml" / "tests" / "fixtures" / "surprisal_parity_golden.json"
+    if sibling_ml.is_file() and sibling_ml.read_bytes() != data:
+        errors.append(
+            "Surprisal parity fixture drift between genesis-sentinel/internal/surprisal/testdata/"
+            "surprisal_parity_golden.json and ../ml/tests/fixtures/surprisal_parity_golden.json"
+        )
 
 
 def audit_sentinel_invariants(errors: list[str]) -> None:
@@ -508,8 +767,9 @@ def audit_sentinel_invariants(errors: list[str]) -> None:
     if gosum_path.is_file() and gosum_path.read_text(encoding="utf-8").strip():
         errors.append("go.sum is non-empty (violates stdlib-only invariant)")
 
-    # 2. Static outbound-network boundary (all dialers/HTTP clients confined to internal/security)
+    # 2. Static outbound-network boundary (all dialers/HTTP clients confined to internal/security/security.go)
     audit_go_network_egress_boundary(errors, repo_root=REPO_ROOT)
+    audit_surprisal_parity_fixture(errors, repo_root=REPO_ROOT)
 
     # 3. Security, Model Governance (BitNet excluded), Config Redaction, Tier 2/Feedback & Burn Invariant Go Tests
     expected_invariant_tests = [

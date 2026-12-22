@@ -1,0 +1,136 @@
+{
+  "schema_version": 1,
+  "tolerance_nats": 1e-6,
+  "lukaszyk_karmowski_cases": [
+    { "d": 0.0, "delta": 0.25, "want": 0.375 },
+    { "d": 0.0, "delta": 1.0, "want": 1.5 },
+    { "d": 0.5, "delta": 0.25, "want": 0.584584552022883 },
+    { "d": 1.0, "delta": 1.0, "want": 1.7357588823428847 },
+    { "d": 2.5, "delta": 0.5, "want": 2.5134758939981707 },
+    { "d": 10.0, "delta": 2.0, "want": 10.053903575992683 },
+    { "d": 50.0, "delta": 0.25, "want": 50.0 }
+  ],
+  "marginal_surprisal_cont_cases": [
+    { "x1": 10.0, "x2": 10.0, "delta": 1.0, "want": 0.0 },
+    { "x1": 10.0, "x2": 11.0, "delta": 1.0, "want": 0.23575888234288467 },
+    { "x1": 10.0, "x2": 15.0, "delta": 1.0, "want": 3.5269517879963415 },
+    { "x1": 0.0, "x2": 5.0, "delta": 0.25, "want": 18.500000023703265 },
+    { "x1": 3.2, "x2": 7.8, "delta": 0.75, "want": 4.643239975814223 }
+  ],
+  "joint_case_parity": {
+    "cont_keys": ["prompt_len", "prompt_ent", "prompt_sym", "completion_cnt"],
+    "nom_keys": ["tag"],
+    "baseline": [
+      { "prompt_len": 80.0, "prompt_ent": 3.5, "prompt_sym": 0.1, "completion_cnt": 2.0, "tag": "INFO" },
+      { "prompt_len": 85.0, "prompt_ent": 3.6, "prompt_sym": 0.11, "completion_cnt": 2.1, "tag": "INFO" },
+      { "prompt_len": 82.0, "prompt_ent": 3.55, "prompt_sym": 0.1, "completion_cnt": 2.0, "tag": "INFO" },
+      { "prompt_len": 90.0, "prompt_ent": 3.7, "prompt_sym": 0.12, "completion_cnt": 2.3, "tag": "INFO" },
+      { "prompt_len": 78.0, "prompt_ent": 3.45, "prompt_sym": 0.09, "completion_cnt": 1.9, "tag": "INFO" }
+    ],
+    "expected_deviations": {
+      "prompt_len": 3.6,
+      "prompt_ent": 0.25,
+      "prompt_sym": 0.25,
+      "completion_cnt": 0.25
+    },
+    "query_normal": {
+      "prompt_len": 83.0,
+      "prompt_ent": 3.58,
+      "prompt_sym": 0.105,
+      "completion_cnt": 2.05,
+      "tag": "INFO"
+    },
+    "query_anomalous": {
+      "prompt_len": 320.0,
+      "prompt_ent": 5.85,
+      "prompt_sym": 0.42,
+      "completion_cnt": 7.5,
+      "tag": "ERROR"
+    },
+    "expected_normal_pairwise": [
+      0.20178983613219859,
+      0.08723001191993807,
+      0.03284404332509938,
+      1.0914787972789797,
+      0.5911953039308677
+    ],
+    "expected_anomalous_pairwise": [
+      96.4421793823298,
+      94.2320127837516,
+      95.68672727791899,
+      91.6224645585288,
+      97.61966116788304
+    ],
+    "expected_normal_knn3": 0.10728796379241201,
+    "expected_anomalous_knn3": 93.84706820673313
+  },
+  "security_log_character_features": [
+    {
+      "sample": "GET /healthz HTTP/1.1 200 2ms",
+      "len": 29.0,
+      "shannon_entropy": 4.073329701949522,
+      "symbol_ratio_x10": 1.0344827586206897,
+      "digit_ratio_x10": 2.0689655172413794,
+      "upper_ratio_x10": 2.413793103448276
+    },
+    {
+      "sample": "Failed password for invalid user root from 203.0.113.10 port 41200 ssh2",
+      "len": 71.0,
+      "shannon_entropy": 4.301401353064985,
+      "symbol_ratio_x10": 0.4225352112676056,
+      "digit_ratio_x10": 2.1126760563380285,
+      "upper_ratio_x10": 0.14084507042253522
+    },
+    {
+      "sample": "POST /v9/dump?x=!!!@@@###$$$ 503",
+      "len": 32.0,
+      "shannon_entropy": 4.280639062229566,
+      "symbol_ratio_x10": 5.0,
+      "digit_ratio_x10": 1.25,
+      "upper_ratio_x10": 1.25
+    }
+  ],
+  "verify_response_contract": {
+    "required_keys": [
+      "is_conforming",
+      "measured_surprisal_nats",
+      "predicted_tag",
+      "candidate_tag",
+      "influential_cases",
+      "explanation"
+    ],
+    "go_consumed_keys": [
+      "is_conforming",
+      "measured_surprisal_nats",
+      "explanation"
+    ],
+    "sentinel_window_request": {
+      "reference_records": [
+        {
+          "prompt": "service=api level=INFO template=t-ok count=5 entropy=3.40 symbol=1.03 digit=2.07 upper=2.41",
+          "completion": "[BENIGN-NOISE] log_window"
+        },
+        {
+          "prompt": "service=api level=INFO template=t-ok count=6 entropy=3.45 symbol=1.05 digit=2.10 upper=2.40",
+          "completion": "[BENIGN-NOISE] log_window"
+        }
+      ],
+      "prompt": "service=api level=INFO template=t-ok count=5 entropy=3.40 symbol=1.03 digit=2.07 upper=2.41",
+      "candidate_completion": "[BENIGN-NOISE] log_window",
+      "max_tolerable_surprisal": 5.0,
+      "feature_profile": "auto"
+    }
+  },
+  "audit_response_contract": {
+    "summary_keys": [
+      "original_count",
+      "cleaned_count",
+      "ablated_count",
+      "anomalous_count",
+      "measured_deviations",
+      "anomalous_records",
+      "ablated_records"
+    ],
+    "top_keys": ["summary", "cleaned_records"]
+  }
+}
