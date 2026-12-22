@@ -1,6 +1,6 @@
 <!-- diagram-meta
-last-validated: 2026-11-27
-validated-commit: df9aa45
+last-validated: 2026-12-22
+validated-commit: 0273f90
 covers: [cmd/, internal/]
 -->
 
