@@ -19,9 +19,9 @@ import (
 // Golden fixture shared byte-for-byte with ml/tests/fixtures/surprisal_parity_golden.json
 // (computed from ml/src/surprisal-service/service.py per Hazard et al., arXiv:2510.22809).
 type parityGoldenFixture struct {
-	SchemaVersion           int     `json:"schema_version"`
-	ToleranceNats           float64 `json:"tolerance_nats"`
-	LukaszykKarmowskiCases  []struct {
+	SchemaVersion          int     `json:"schema_version"`
+	ToleranceNats          float64 `json:"tolerance_nats"`
+	LukaszykKarmowskiCases []struct {
 		D     float64 `json:"d"`
 		Delta float64 `json:"delta"`
 		Want  float64 `json:"want"`
@@ -33,16 +33,16 @@ type parityGoldenFixture struct {
 		Want  float64 `json:"want"`
 	} `json:"marginal_surprisal_cont_cases"`
 	JointCaseParity struct {
-		ContKeys                []string             `json:"cont_keys"`
-		NomKeys                 []string             `json:"nom_keys"`
-		Baseline                []map[string]any     `json:"baseline"`
-		ExpectedDeviations      map[string]float64   `json:"expected_deviations"`
-		QueryNormal             map[string]any       `json:"query_normal"`
-		QueryAnomalous          map[string]any       `json:"query_anomalous"`
-		ExpectedNormalPairwise  []float64            `json:"expected_normal_pairwise"`
+		ContKeys                  []string           `json:"cont_keys"`
+		NomKeys                   []string           `json:"nom_keys"`
+		Baseline                  []map[string]any   `json:"baseline"`
+		ExpectedDeviations        map[string]float64 `json:"expected_deviations"`
+		QueryNormal               map[string]any     `json:"query_normal"`
+		QueryAnomalous            map[string]any     `json:"query_anomalous"`
+		ExpectedNormalPairwise    []float64          `json:"expected_normal_pairwise"`
 		ExpectedAnomalousPairwise []float64          `json:"expected_anomalous_pairwise"`
-		ExpectedNormalKNN3      float64              `json:"expected_normal_knn3"`
-		ExpectedAnomalousKNN3   float64              `json:"expected_anomalous_knn3"`
+		ExpectedNormalKNN3        float64            `json:"expected_normal_knn3"`
+		ExpectedAnomalousKNN3     float64            `json:"expected_anomalous_knn3"`
 	} `json:"joint_case_parity"`
 	SecurityLogCharacterFeatures []struct {
 		Sample         string  `json:"sample"`
